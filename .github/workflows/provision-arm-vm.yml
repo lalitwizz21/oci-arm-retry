@@ -74,7 +74,7 @@ jobs:
       OCPUS: ${{ inputs.ocpus || '1' }}
       MEMORY_IN_GBS: ${{ inputs.memory_in_gbs || '6' }}
       BOOT_VOLUME_GB: ${{ inputs.boot_volume_gb || '50' }}
-      OS_NAME: ${{ inputs.os_name || 'Canonical Ubuntu' }}
+      OS_NAME: ${{ inputs.os_name || 'Canonical Ubuntu Minimal' }}
       OS_VERSION: ${{ inputs.os_version || '24.04' }}
       MAX_ATTEMPTS: ${{ inputs.max_attempts || '3' }}
       RETRY_DELAY_SECONDS: ${{ inputs.retry_delay_seconds || '30' }}
