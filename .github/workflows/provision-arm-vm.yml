@@ -9,14 +9,14 @@ on:
         default: always-free-arm
         type: string
       ocpus:
-        description: Number of OCPUs (Always Free max total is 4)
+        description: Number of OCPUs (default 1 for better claim odds; scale up to 2 or 4 in OCI Console later)
         required: false
-        default: "4"
+        default: "1"
         type: string
       memory_in_gbs:
-        description: Memory in GBs (Always Free max total is 24)
+        description: Memory in GBs (default 6 for better claim odds; scale up to 12 or 24 in OCI Console later)
         required: false
-        default: "24"
+        default: "6"
         type: string
       boot_volume_gb:
         description: Boot volume size in GBs (Always Free min 50, max total 200)
@@ -36,15 +36,16 @@ on:
       max_attempts:
         description: Maximum launch attempts per run
         required: false
-        default: "12"
+        default: "3"
         type: string
       retry_delay_seconds:
         description: Seconds to wait between capacity retries
         required: false
-        default: "60"
+        default: "30"
         type: string
   schedule:
-    - cron: "*/15 * * * *"
+    - cron: "30 19-23 * * *" # 1:00 AM - 5:00 AM IST (UTC+5:30)
+    - cron: "30 0 * * *"     # 6:00 AM IST (UTC+5:30)
 
 concurrency:
   group: oci-arm-vm-provision
@@ -56,7 +57,7 @@ permissions:
 jobs:
   provision-arm-vm:
     runs-on: ubuntu-latest
-    timeout-minutes: 14
+    timeout-minutes: 6
 
     env:
       OCI_USER_OCID: ${{ secrets.OCI_USER_OCID }}
@@ -70,17 +71,38 @@ jobs:
       OCI_SSH_PUBLIC_KEY: ${{ secrets.OCI_SSH_PUBLIC_KEY }}
 
       DISPLAY_NAME: ${{ inputs.display_name || 'always-free-arm' }}
-      OCPUS: ${{ inputs.ocpus || '4' }}
-      MEMORY_IN_GBS: ${{ inputs.memory_in_gbs || '24' }}
+      OCPUS: ${{ inputs.ocpus || '1' }}
+      MEMORY_IN_GBS: ${{ inputs.memory_in_gbs || '6' }}
       BOOT_VOLUME_GB: ${{ inputs.boot_volume_gb || '50' }}
       OS_NAME: ${{ inputs.os_name || 'Canonical Ubuntu' }}
       OS_VERSION: ${{ inputs.os_version || '24.04' }}
-      MAX_ATTEMPTS: ${{ inputs.max_attempts || '12' }}
-      RETRY_DELAY_SECONDS: ${{ inputs.retry_delay_seconds || '60' }}
+      MAX_ATTEMPTS: ${{ inputs.max_attempts || '3' }}
+      RETRY_DELAY_SECONDS: ${{ inputs.retry_delay_seconds || '30' }}
       VM_SHAPE: VM.Standard.A1.Flex
+      EVENT_NAME: ${{ github.event_name }}
 
     steps:
+      - name: Check IST schedule window
+        id: window
+        if: github.event_name == 'schedule'
+        shell: bash
+        run: |
+          set -euo pipefail
+          utc_now="$(date -u +%H:%M)"
+          utc_hour="${utc_now%:*}"
+          utc_min="${utc_now#*:}"
+          utc_total=$((10#$utc_hour * 60 + 10#$utc_min))
+          # Allowed scheduled window: 19:30 UTC (1:00 AM IST) through 00:30 UTC (6:00 AM IST)
+          if (( utc_total > 30 && utc_total < 1170 )); then
+            echo "::notice::Current time (${utc_now} UTC) is outside the 19:30–00:30 UTC (1:00–6:00 AM IST) window. Exiting cleanly."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Current time (${utc_now} UTC) is inside the 19:30–00:30 UTC (1:00–6:00 AM IST) window."
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Validate required secrets and inputs
+        if: steps.window.outputs.skip != 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -117,6 +139,7 @@ jobs:
           done
 
       - name: Install OCI CLI
+        if: steps.window.outputs.skip != 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -126,6 +149,7 @@ jobs:
           "$RUNNER_TEMP/oci-venv/bin/oci" --version
 
       - name: Configure OCI credentials and private key
+        if: steps.window.outputs.skip != 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -178,6 +202,7 @@ jobs:
           echo "OCI configuration and private key written securely."
 
       - name: Check existing VMs and launch ARM instance
+        if: steps.window.outputs.skip != 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -186,6 +211,21 @@ jobs:
           STDOUT_FILE="$(mktemp)"
           STDERR_FILE="$(mktemp)"
           trap 'rm -f "$STDOUT_FILE" "$STDERR_FILE"' EXIT
+
+          enforce_ist_window() {
+            if [[ "$EVENT_NAME" != "schedule" ]]; then
+              return 0
+            fi
+            local utc_now utc_hour utc_min utc_total
+            utc_now="$(date -u +%H:%M)"
+            utc_hour="${utc_now%:*}"
+            utc_min="${utc_now#*:}"
+            utc_total=$((10#$utc_hour * 60 + 10#$utc_min))
+            if (( utc_total > 30 && utc_total < 1170 )); then
+              echo "::notice::Current time (${utc_now} UTC) is past the 00:30 UTC (6:00 AM IST) cutoff. Stopping cleanly."
+              exit 0
+            fi
+          }
 
           check_existing_arm_vm() {
             local rc=0
@@ -219,6 +259,7 @@ jobs:
           }
 
           # Initial check before looking up image or launching
+          enforce_ist_window
           if check_existing_arm_vm; then
             exit 0
           fi
@@ -258,6 +299,8 @@ jobs:
             '{ocpus: $ocpus, memoryInGBs: $memory}')"
 
           for ((attempt = 1; attempt <= MAX_ATTEMPTS; attempt++)); do
+            enforce_ist_window
+
             if [[ "$attempt" -gt 1 ]]; then
               if check_existing_arm_vm; then
                 exit 0
@@ -302,6 +345,7 @@ jobs:
             if grep -qiE 'Out of host capacity|Out of capacity' <<<"$error_text"; then
               echo "::notice::Attempt ${attempt}/${MAX_ATTEMPTS} failed due to out of capacity."
               if [[ "$attempt" -lt "$MAX_ATTEMPTS" ]]; then
+                enforce_ist_window
                 echo "Waiting ${RETRY_DELAY_SECONDS}s before retrying..."
                 sleep "$RETRY_DELAY_SECONDS"
                 continue
