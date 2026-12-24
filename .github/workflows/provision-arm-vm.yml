@@ -26,7 +26,7 @@ on:
       os_name:
         description: Operating system name
         required: false
-        default: Canonical Ubuntu
+        default: Canonical Ubuntu Minimal
         type: string
       os_version:
         description: Operating system version
