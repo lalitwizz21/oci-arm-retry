@@ -351,8 +351,8 @@ jobs:
                 sleep "$RETRY_DELAY_SECONDS"
                 continue
               fi
-              echo "::notice::Reached max attempts (${MAX_ATTEMPTS}) for this run due to capacity. Next scheduled run will retry."
-              exit 0
+              echo "::error::Reached max attempts (${MAX_ATTEMPTS}) for this run due to out of capacity and no instance was created."
+              exit 1
             fi
 
             # Exit immediately on any other unexpected error
