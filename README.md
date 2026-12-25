@@ -46,7 +46,7 @@ base64 -i ~/.oci/oci_api_key.pem | tr -d '\n'
 5. Checks for existing non-terminated `VM.Standard.A1.Flex` instances in `OCI_COMPARTMENT_OCID` and exits `0` cleanly if one already exists.
 6. Looks up the latest compatible ARM image (default: `Canonical Ubuntu` / `24.04 Minimal aarch64`).
 7. Retries launching the VM (`1 OCPU` / `6 GB RAM` / `50 GB` boot volume by default) on `Out of host capacity` / `Out of capacity` errors, up to `max_attempts` (default `2`) with `retry_delay_seconds` (default `180`). If all attempts fail due to out of capacity and no instance is created, exits `1` so the run is marked as failed (the next scheduled run will retry).
-8. Immediately exits `0` without retrying if the OCI API returns HTTP `429` (`TooManyRequests`) on any call.
+8. Immediately exits `1` without retrying if the OCI API returns HTTP `429` (`TooManyRequests`) on any call.
 9. Immediately exits `1` on any other non-capacity error (such as permission, authentication, quota/limit, or configuration errors).
 10. Always removes temporary credential and key files when the job finishes.
 

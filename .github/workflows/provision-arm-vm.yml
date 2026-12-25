@@ -213,8 +213,8 @@ jobs:
           exit_on_rate_limit() {
             local err_text="$1"
             if grep -qiE 'TooManyRequests|"status":[[:space:]]*429|HTTP[[:space:]]+429|status code:[[:space:]]*429|\b429 Too Many Requests\b' <<<"$err_text"; then
-              echo "::warning::OCI API returned HTTP 429 (TooManyRequests). Exiting immediately without retrying."
-              exit 0
+              echo "::error::OCI API returned HTTP 429 (TooManyRequests). Exiting immediately without retrying."
+              exit 1
             fi
           }
 
@@ -326,6 +326,11 @@ jobs:
               --output json > "$STDOUT_FILE" 2> "$STDERR_FILE" || rc=$?
 
             if [[ "$rc" -eq 0 ]]; then
+              instance_id="$(jq -r '.data.id // empty' "$STDOUT_FILE" 2>/dev/null || true)"
+              if [[ -z "$instance_id" ]]; then
+                echo "::error::OCI launch returned exit code 0, but no created instance ID was present in the response."
+                exit 1
+              fi
               echo "Successfully initiated VM launch!"
               jq -r '.data | "Display Name: \(."display-name")\nState: \(."lifecycle-state")\nShape: \(.shape)"' "$STDOUT_FILE"
               exit 0
@@ -360,6 +365,9 @@ jobs:
             printf '%s\n' "$error_text" >&2
             exit 1
           done
+
+          echo "::error::Instance was not created after ${MAX_ATTEMPTS} attempt(s)."
+          exit 1
 
       - name: Clean up sensitive files
         if: always()
