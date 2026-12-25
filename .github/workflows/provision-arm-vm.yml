@@ -1,6 +1,9 @@
 name: Provision OCI Always Free ARM VM
 
 on:
+  push:
+    branches:
+      - main
   workflow_dispatch:
     inputs:
       display_name:
@@ -44,8 +47,7 @@ on:
         default: "30"
         type: string
   schedule:
-    - cron: "30 19-23 * * *" # 1:00 AM - 5:00 AM IST (UTC+5:30)
-    - cron: "30 0 * * *"     # 6:00 AM IST (UTC+5:30)
+    - cron: "*/20 * * * *" # Every 20 minutes, 24/7
 
 concurrency:
   group: oci-arm-vm-provision
@@ -57,19 +59,9 @@ permissions:
 jobs:
   provision-arm-vm:
     runs-on: ubuntu-latest
-    timeout-minutes: 6
+    timeout-minutes: 10
 
     env:
-      OCI_USER_OCID: ${{ secrets.OCI_USER_OCID }}
-      OCI_TENANCY_OCID: ${{ secrets.OCI_TENANCY_OCID }}
-      OCI_FINGERPRINT: ${{ secrets.OCI_FINGERPRINT }}
-      OCI_REGION: ${{ secrets.OCI_REGION }}
-      OCI_PRIVATE_KEY_BASE64: ${{ secrets.OCI_PRIVATE_KEY_BASE64 }}
-      OCI_COMPARTMENT_OCID: ${{ secrets.OCI_COMPARTMENT_OCID }}
-      OCI_SUBNET_OCID: ${{ secrets.OCI_SUBNET_OCID }}
-      OCI_AVAILABILITY_DOMAIN: ${{ secrets.OCI_AVAILABILITY_DOMAIN }}
-      OCI_SSH_PUBLIC_KEY: ${{ secrets.OCI_SSH_PUBLIC_KEY }}
-
       DISPLAY_NAME: ${{ inputs.display_name || 'always-free-arm' }}
       OCPUS: ${{ inputs.ocpus || '1' }}
       MEMORY_IN_GBS: ${{ inputs.memory_in_gbs || '6' }}
@@ -79,31 +71,28 @@ jobs:
       MAX_ATTEMPTS: ${{ inputs.max_attempts || '3' }}
       RETRY_DELAY_SECONDS: ${{ inputs.retry_delay_seconds || '30' }}
       VM_SHAPE: VM.Standard.A1.Flex
-      EVENT_NAME: ${{ github.event_name }}
 
     steps:
-      - name: Check IST schedule window
-        id: window
-        if: github.event_name == 'schedule'
+      - name: Random jitter delay before calling OCI
         shell: bash
         run: |
           set -euo pipefail
-          utc_now="$(date -u +%H:%M)"
-          utc_hour="${utc_now%:*}"
-          utc_min="${utc_now#*:}"
-          utc_total=$((10#$utc_hour * 60 + 10#$utc_min))
-          # Allowed scheduled window: 19:30 UTC (1:00 AM IST) through 00:30 UTC (6:00 AM IST)
-          if (( utc_total > 30 && utc_total < 1170 )); then
-            echo "::notice::Current time (${utc_now} UTC) is outside the 19:30–00:30 UTC (1:00–6:00 AM IST) window. Exiting cleanly."
-            echo "skip=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "Current time (${utc_now} UTC) is inside the 19:30–00:30 UTC (1:00–6:00 AM IST) window."
-            echo "skip=false" >> "$GITHUB_OUTPUT"
-          fi
+          jitter=$((RANDOM % 181))
+          echo "Sleeping ${jitter}s (random jitter 0-180s) before calling Oracle Cloud..."
+          sleep "$jitter"
 
       - name: Validate required secrets and inputs
-        if: steps.window.outputs.skip != 'true'
         shell: bash
+        env:
+          OCI_USER_OCID: ${{ secrets.OCI_USER_OCID }}
+          OCI_TENANCY_OCID: ${{ secrets.OCI_TENANCY_OCID }}
+          OCI_FINGERPRINT: ${{ secrets.OCI_FINGERPRINT }}
+          OCI_REGION: ${{ secrets.OCI_REGION }}
+          OCI_PRIVATE_KEY_BASE64: ${{ secrets.OCI_PRIVATE_KEY_BASE64 }}
+          OCI_COMPARTMENT_OCID: ${{ secrets.OCI_COMPARTMENT_OCID }}
+          OCI_SUBNET_OCID: ${{ secrets.OCI_SUBNET_OCID }}
+          OCI_AVAILABILITY_DOMAIN: ${{ secrets.OCI_AVAILABILITY_DOMAIN }}
+          OCI_SSH_PUBLIC_KEY: ${{ secrets.OCI_SSH_PUBLIC_KEY }}
         run: |
           set -euo pipefail
 
@@ -139,7 +128,6 @@ jobs:
           done
 
       - name: Install OCI CLI
-        if: steps.window.outputs.skip != 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -149,8 +137,15 @@ jobs:
           "$RUNNER_TEMP/oci-venv/bin/oci" --version
 
       - name: Configure OCI credentials and private key
-        if: steps.window.outputs.skip != 'true'
         shell: bash
+        env:
+          OCI_USER_OCID: ${{ secrets.OCI_USER_OCID }}
+          OCI_TENANCY_OCID: ${{ secrets.OCI_TENANCY_OCID }}
+          OCI_FINGERPRINT: ${{ secrets.OCI_FINGERPRINT }}
+          OCI_REGION: ${{ secrets.OCI_REGION }}
+          OCI_PRIVATE_KEY_BASE64: ${{ secrets.OCI_PRIVATE_KEY_BASE64 }}
+          OCI_COMPARTMENT_OCID: ${{ secrets.OCI_COMPARTMENT_OCID }}
+          OCI_SSH_PUBLIC_KEY: ${{ secrets.OCI_SSH_PUBLIC_KEY }}
         run: |
           set -euo pipefail
 
@@ -202,8 +197,11 @@ jobs:
           echo "OCI configuration and private key written securely."
 
       - name: Check existing VMs and launch ARM instance
-        if: steps.window.outputs.skip != 'true'
         shell: bash
+        env:
+          OCI_COMPARTMENT_OCID: ${{ secrets.OCI_COMPARTMENT_OCID }}
+          OCI_SUBNET_OCID: ${{ secrets.OCI_SUBNET_OCID }}
+          OCI_AVAILABILITY_DOMAIN: ${{ secrets.OCI_AVAILABILITY_DOMAIN }}
         run: |
           set -euo pipefail
 
@@ -212,19 +210,21 @@ jobs:
           STDERR_FILE="$(mktemp)"
           trap 'rm -f "$STDOUT_FILE" "$STDERR_FILE"' EXIT
 
-          enforce_ist_window() {
-            if [[ "$EVENT_NAME" != "schedule" ]]; then
-              return 0
-            fi
-            local utc_now utc_hour utc_min utc_total
-            utc_now="$(date -u +%H:%M)"
-            utc_hour="${utc_now%:*}"
-            utc_min="${utc_now#*:}"
-            utc_total=$((10#$utc_hour * 60 + 10#$utc_min))
-            if (( utc_total > 30 && utc_total < 1170 )); then
-              echo "::notice::Current time (${utc_now} UTC) is past the 00:30 UTC (6:00 AM IST) cutoff. Stopping cleanly."
+          exit_on_rate_limit() {
+            local err_text="$1"
+            if grep -qiE 'TooManyRequests|"status":[[:space:]]*429|HTTP[[:space:]]+429|status code:[[:space:]]*429|\b429 Too Many Requests\b' <<<"$err_text"; then
+              echo "::warning::OCI API returned HTTP 429 (TooManyRequests). Exiting immediately without retrying."
               exit 0
             fi
+          }
+
+          get_error_text() {
+            local err_text
+            err_text="$(cat "$STDERR_FILE")"
+            if [[ -z "$err_text" ]]; then
+              err_text="$(cat "$STDOUT_FILE")"
+            fi
+            printf '%s' "$err_text"
           }
 
           check_existing_arm_vm() {
@@ -235,8 +235,11 @@ jobs:
               --output json > "$STDOUT_FILE" 2> "$STDERR_FILE" || rc=$?
 
             if [[ "$rc" -ne 0 ]]; then
+              local err_text
+              err_text="$(get_error_text)"
+              exit_on_rate_limit "$err_text"
               echo "::error::Failed to list existing compute instances. Exiting immediately."
-              cat "$STDERR_FILE" >&2
+              printf '%s\n' "$err_text" >&2
               exit 1
             fi
 
@@ -250,8 +253,8 @@ jobs:
             existing_count="$(jq 'length' <<<"$existing_json")"
 
             if [[ "$existing_count" -gt 0 ]]; then
-              echo "Existing ${VM_SHAPE} instance(s) found. Skipping launch."
-              jq -r '.[] | "- \(."display-name") | \(.id) | state=\(."lifecycle-state") | AD=\(."availability-domain")"' <<<"$existing_json"
+              echo "Existing ${VM_SHAPE} instance(s) found. Stopping cleanly without launching."
+              jq -r '.[] | "- \(."display-name") | state=\(."lifecycle-state") | shape=\(.shape)"' <<<"$existing_json"
               return 0
             fi
 
@@ -259,7 +262,6 @@ jobs:
           }
 
           # Initial check before looking up image or launching
-          enforce_ist_window
           if check_existing_arm_vm; then
             exit 0
           fi
@@ -278,8 +280,10 @@ jobs:
             --output json > "$STDOUT_FILE" 2> "$STDERR_FILE" || rc=$?
 
           if [[ "$rc" -ne 0 ]]; then
+            err_text="$(get_error_text)"
+            exit_on_rate_limit "$err_text"
             echo "::error::Failed to look up compute image. Exiting immediately."
-            cat "$STDERR_FILE" >&2
+            printf '%s\n' "$err_text" >&2
             exit 1
           fi
 
@@ -291,7 +295,7 @@ jobs:
             exit 1
           fi
 
-          echo "Using image: ${IMAGE_NAME} (${IMAGE_ID})"
+          echo "Using image: ${IMAGE_NAME}"
 
           SHAPE_CONFIG="$(jq -nc \
             --argjson ocpus "$OCPUS" \
@@ -299,15 +303,13 @@ jobs:
             '{ocpus: $ocpus, memoryInGBs: $memory}')"
 
           for ((attempt = 1; attempt <= MAX_ATTEMPTS; attempt++)); do
-            enforce_ist_window
-
             if [[ "$attempt" -gt 1 ]]; then
               if check_existing_arm_vm; then
                 exit 0
               fi
             fi
 
-            echo "Attempt ${attempt}/${MAX_ATTEMPTS}: Launching ${DISPLAY_NAME} (${VM_SHAPE}, ${OCPUS} OCPU, ${MEMORY_IN_GBS} GB RAM) in ${OCI_AVAILABILITY_DOMAIN}..."
+            echo "Attempt ${attempt}/${MAX_ATTEMPTS}: Launching ${DISPLAY_NAME} (${VM_SHAPE}, ${OCPUS} OCPU, ${MEMORY_IN_GBS} GB RAM)..."
 
             rc=0
             oci compute instance launch \
@@ -325,14 +327,14 @@ jobs:
 
             if [[ "$rc" -eq 0 ]]; then
               echo "Successfully initiated VM launch!"
-              jq -r '.data | "Instance ID: \(.id)\nDisplay Name: \(."display-name")\nState: \(."lifecycle-state")\nAvailability Domain: \(."availability-domain")\nShape: \(.shape)"' "$STDOUT_FILE"
+              jq -r '.data | "Display Name: \(."display-name")\nState: \(."lifecycle-state")\nShape: \(.shape)"' "$STDOUT_FILE"
               exit 0
             fi
 
-            error_text="$(cat "$STDERR_FILE")"
-            if [[ -z "$error_text" ]]; then
-              error_text="$(cat "$STDOUT_FILE")"
-            fi
+            error_text="$(get_error_text)"
+
+            # Immediately stop without retrying on HTTP 429 rate-limit errors
+            exit_on_rate_limit "$error_text"
 
             # Immediately exit on explicit non-capacity errors (permissions, auth, quota, limits, invalid config)
             if grep -qiE 'LimitExceeded|QuotaExceeded|InsufficientServiceLimits|NotAuthorizedOrNotFound|NotAuthenticated|InvalidParameter|Forbidden|"status":[[:space:]]*40[13]|HTTP[[:space:]]+40[13]|status code:[[:space:]]*40[13]|\b401 Unauthorized\b|\b403 Forbidden\b' <<<"$error_text"; then
@@ -345,7 +347,6 @@ jobs:
             if grep -qiE 'Out of host capacity|Out of capacity' <<<"$error_text"; then
               echo "::notice::Attempt ${attempt}/${MAX_ATTEMPTS} failed due to out of capacity."
               if [[ "$attempt" -lt "$MAX_ATTEMPTS" ]]; then
-                enforce_ist_window
                 echo "Waiting ${RETRY_DELAY_SECONDS}s before retrying..."
                 sleep "$RETRY_DELAY_SECONDS"
                 continue
